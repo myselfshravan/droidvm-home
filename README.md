@@ -1,313 +1,84 @@
 # DroidVM Tools
 
-A modern Python toolkit for managing an Android phone (vivo V2158) running Termux as a tiny home server.
+**Turn a drawer-dead Android phone into a 24/7 home server you can monitor, script and drive from anywhere — over a clean REST API and a gorgeous CLI.**
 
-## About DroidVM
+DroidVM Tools runs inside [Termux](https://termux.dev) on a retired Android 14 phone (a vivo V2158 in my case) and exposes the whole machine — CPU, memory, disk, battery, Wi-Fi, Tailscale, tmux sessions, processes — as a FastAPI service with live OpenAPI docs, plus a Rich-powered terminal UI. Put it behind Tailscale or a Cloudflare Tunnel and your phone becomes a pocket-sized cloud box with a public status page and a token-protected remote terminal.
 
-This is a folder in the "DroidVM" - an old Android 14 phone (vivo V2158) running Termux as a tiny home server.
+## Why it's cool
 
-**Device Details:**
-- SSH server on port `8022` | user: `u0_a315`
-- Python 3.12 installed
-- Termux home folder: `/data/data/com.termux/files/home`
-- Project folder: `/data/data/com.termux/files/home/droidvm-tools`
+- **Zero-cost hardware.** The phone you stopped using is an ARM server with a built-in UPS (its battery), Wi-Fi and a 4G failover. This makes it useful.
+- **One API for the whole device.** `GET /status` returns system, CPU, memory, battery, network, Wi-Fi, device model and tmux sessions in a single JSON blob — perfect for dashboards and portfolio widgets.
+- **Android-native signals.** Battery health, Wi-Fi SSID/RSSI and device model come straight from Termux:API, not just generic `psutil`.
+- **A remote terminal with a lock on it.** `POST /terminal` runs real commands in `termux` mode behind a bearer token and a strict allow-list — no shell, no chaining, no substitution — or serves a canned, playful `typescript` mode for public portfolio demos.
+- **Graceful on locked-down Android.** Restricted `/proc` reads degrade to `N/A` instead of crashing.
 
-**Access Methods:**
-- Local network: `ssh -p 8022 u0_a315@192.168.1.45`
-- Via Tailscale VPN: `ssh -p 8022 u0_a315@100.94.102.37` (account: droidvmtailscale@gmail.com)
+## How it works
 
-I use tmux for long-running processes (FastAPI / scripts) and Tailscale for VPN to access the phone from other devices on different networks.
-
-## Features
-
-### FastAPI Server
-- RESTful API for remote system monitoring and management
-- Health checks and status endpoints
-- System resource monitoring (CPU, memory, disk, battery)
-- Network information and Tailscale status
-- Tmux session management
-- Auto-generated API docs at `/docs`
-
-### CLI Tools
-- `droidvm-tools info` - System information
-- `droidvm-tools cpu` - CPU usage and details
-- `droidvm-tools memory` - Memory usage
-- `droidvm-tools disk` - Disk usage
-- `droidvm-tools battery` - Battery status
-- `droidvm-tools network` - Network interfaces
-- `droidvm-tools netstat` - Network statistics
-- `droidvm-tools tailscale` - Tailscale VPN status
-- `droidvm-tools tmux` - List tmux sessions
-- `droidvm-tools status` - Comprehensive status (use `--json` for JSON output)
-- `droidvm-tools version` - Version information
-
-## Installation
-
-### Prerequisites
-- Python 3.12+
-- [uv](https://github.com/astral-sh/uv) package manager
-
-### Install uv (if not already installed)
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
+```mermaid
+flowchart LR
+    subgraph Phone["Android phone (Termux)"]
+        T["Termux:API<br/>battery · wifi · device"] --> S
+        P["psutil + /proc"] --> S
+        X["tmux · tailscale CLIs"] --> S
+        S["droidvm_tools.tools<br/>system · network · terminal"]
+        S --> API["FastAPI server<br/>:8000 /docs"]
+        S --> CLI["droidvm-tools CLI<br/>(Typer + Rich)"]
+    end
+    API -->|Tailscale VPN| Me["Your laptop"]
+    API -->|Cloudflare Tunnel| Web["Public status page /<br/>portfolio terminal"]
 ```
 
-### Clone and Setup
-```bash
-# Clone the repository (or sync to your device)
-git clone <repository-url> droidvm-tools
-cd droidvm-tools
+Collectors in `src/droidvm_tools/tools/` gather data from `psutil`, Termux:API and local CLIs; `server.py` wraps each in a JSON endpoint with uniform `{success, data}` envelopes, and `cli.py` renders the same data as Rich tables.
 
-# Install dependencies using uv
+## Quickstart
+
+Works on any Linux/macOS box for development, and on Termux for the real thing. Requires Python 3.12+ and [uv](https://github.com/astral-sh/uv).
+
+```bash
+git clone https://github.com/myselfshravan/droidvm-home.git
+cd droidvm-home
 uv sync
+
+uv run droidvm-tools status        # full status as Rich tables (add --json for JSON)
+uv run start-server                # API on http://localhost:8000, docs at /docs
+curl -s localhost:8000/status | jq
+uv run pytest                      # test suite
 ```
+
+On the phone, `./setup.sh` bootstraps Termux (packages, SSH, uv), and `./cloudflare_startup.sh` brings up the API and a Cloudflare Tunnel in tmux sessions. See [QUICKSTART.md](QUICKSTART.md), [TERMUX_NOTES.md](TERMUX_NOTES.md) and [cloudflared_tunnel.md](cloudflared_tunnel.md).
 
 ### Configuration
-```bash
-# Copy the example environment file
-cp .env.example .env
 
-# Edit .env to customize settings (optional)
-nano .env
-```
+Copy `.env.example` to `.env`:
 
-## Usage
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DROIDVM_HOST` | `0.0.0.0` | Bind address (`127.0.0.1` for local only) |
+| `DROIDVM_PORT` | `8000` | Port |
+| `DROIDVM_RELOAD` | `false` | Auto-reload for development |
+| `DROIDVM_API_TOKEN` | _(empty)_ | Bearer token for `termux` mode; empty keeps it disabled |
 
-### Starting the FastAPI Server
+## API
 
-**Development mode (with auto-reload):**
-```bash
-uv run start-server
-```
+| Endpoint | What you get |
+| --- | --- |
+| `GET /status` | Everything below in one call |
+| `GET /health`, `GET /` | Liveness and version |
+| `GET /system/info` · `/cpu` · `/memory` · `/disk` · `/battery` · `/processes` · `/tmux` | System metrics |
+| `GET /network/info` · `/stats` · `/connections` · `/tailscale` · `/ip` · `/wifi` | Network, Tailscale and Wi-Fi |
+| `GET /device/info` | Android model, manufacturer, Android version (Termux:API) |
+| `POST /terminal` | `{"command": "uptime", "mode": "termux" \| "typescript"}` |
 
-Or set `DROIDVM_RELOAD=true` in `.env` for persistent development mode.
+`termux` mode needs an `Authorization: Bearer <DROIDVM_API_TOKEN>` header (401 without it, 503 if the server has no token). It only runs allow-listed binaries (`ls`, `uptime`, `df`, `ps`, `tmux`, `cat`, `ping`, `curl`, …), executes them without a shell, and rejects `;`, `&`, `|`, `$(`, backticks, redirects and newlines. Anyone holding the token can read and write files (`cat`, `curl -o`), so treat it like an SSH key. The other endpoints are read-only and have no login.
 
-**Production mode (in tmux for long-running):**
-```bash
-# Start a new tmux session
-tmux new -s droidvm-server
+## CLI
 
-# Inside tmux, start the server
-uv run start-server
+`droidvm-tools info | cpu | memory | disk | battery | network | netstat | tailscale | tmux | status [--json] | version`
 
-# Detach from tmux: Ctrl+B, then D
-```
+## Tech stack
 
-The server will be available at:
-- Local: `http://localhost:8000`
-- Network: `http://192.168.1.45:8000`
-- Tailscale: `http://100.94.102.37:8000`
-- API Docs: `http://<host>:8000/docs`
-
-### Using CLI Tools
-
-```bash
-# Show comprehensive system status
-uv run droidvm-tools status
-
-# Show CPU information
-uv run droidvm-tools cpu
-
-# Show memory usage
-uv run droidvm-tools memory
-
-# Show battery status (Android-specific)
-uv run droidvm-tools battery
-
-# Show Tailscale VPN status
-uv run droidvm-tools tailscale
-
-# List tmux sessions
-uv run droidvm-tools tmux
-
-# Get status as JSON
-uv run droidvm-tools status --json
-```
-
-## API Endpoints
-
-### System Endpoints
-- `GET /` - API information
-- `GET /health` - Health check
-- `GET /status` - Comprehensive system status
-- `GET /system/info` - System information
-- `GET /system/cpu` - CPU usage and details
-- `GET /system/memory` - Memory usage
-- `GET /system/disk` - Disk usage
-- `GET /system/battery` - Battery status (if available)
-- `GET /system/processes` - Process counts
-- `GET /system/tmux` - List tmux sessions
-
-### Network Endpoints
-- `GET /network/info` - Network interface information
-- `GET /network/stats` - Network I/O statistics
-- `GET /network/connections` - Active connections
-- `GET /network/tailscale` - Tailscale VPN status
-- `GET /network/ip` - IP addresses (hostname, Tailscale, public)
-
-### Example API Calls
-```bash
-# Health check
-curl http://localhost:8000/health
-
-# Get full system status
-curl http://localhost:8000/status | jq
-
-# Get CPU info
-curl http://localhost:8000/system/cpu | jq
-
-# Get Tailscale status
-curl http://localhost:8000/network/tailscale | jq
-```
-
-## Deployment to Android Device
-
-### Option 1: Clone via Git (Recommended)
-```bash
-# SSH into your Android device
-ssh -p 8022 u0_a315@192.168.1.45
-
-# Navigate to home directory
-cd /data/data/com.termux/files/home
-
-# Clone the repository
-git clone <repository-url> droidvm-tools
-cd droidvm-tools
-
-# Install dependencies
-uv sync
-```
-
-### Option 2: Copy via SCP
-```bash
-# From your local machine, copy the project
-scp -P 8022 -r droidvm-tools u0_a315@192.168.1.45:/data/data/com.termux/files/home/
-
-# SSH into the device and install
-ssh -p 8022 u0_a315@192.168.1.45
-cd /data/data/com.termux/files/home/droidvm-tools
-uv sync
-```
-
-## Running in Production
-
-### Using tmux for Persistent Server
-```bash
-# SSH into device
-ssh -p 8022 u0_a315@192.168.1.45
-
-# Create a new tmux session for the server
-tmux new -s droidvm-api
-
-# Start the server
-cd /data/data/com.termux/files/home/droidvm-tools
-uv run start-server
-
-# Detach from tmux: Ctrl+B, then D
-
-# Later, reattach to check on the server
-tmux attach -t droidvm-api
-
-# List all tmux sessions
-tmux ls
-```
-
-### Access Server from Other Devices
-```bash
-# Via local network
-curl http://192.168.1.45:8000/status
-
-# Via Tailscale VPN (from anywhere)
-curl http://100.94.102.37:8000/status
-
-# Open in browser for interactive API docs
-# http://100.94.102.37:8000/docs
-```
-
-## Development
-
-### Project Structure
-```
-droidvm-tools/
-├── src/
-│   └── droidvm_tools/
-│       ├── __init__.py
-│       ├── server.py          # FastAPI server
-│       ├── cli.py             # CLI interface
-│       └── tools/
-│           ├── __init__.py
-│           ├── system.py      # System monitoring
-│           └── network.py     # Network tools
-├── tests/
-├── pyproject.toml             # uv configuration
-├── .env.example               # Example configuration
-├── .gitignore
-└── README.md
-```
-
-### Adding New Features
-
-1. **Add system monitoring functions** in `src/droidvm_tools/tools/system.py`
-2. **Add network utilities** in `src/droidvm_tools/tools/network.py`
-3. **Add API endpoints** in `src/droidvm_tools/server.py`
-4. **Add CLI commands** in `src/droidvm_tools/cli.py`
-
-### Running Tests
-```bash
-# Install dev dependencies
-uv sync
-
-# Run tests
-uv run pytest
-```
-
-## Configuration Options
-
-Environment variables (set in `.env`):
-
-- `DROIDVM_HOST` - Server host (default: `0.0.0.0`)
-- `DROIDVM_PORT` - Server port (default: `8000`)
-- `DROIDVM_RELOAD` - Enable auto-reload for development (default: `false`)
-
-## Troubleshooting
-
-### Server won't start
-- Check if port 8000 is already in use: `lsof -i :8000` or `netstat -tuln | grep 8000`
-- Try a different port: `DROIDVM_PORT=8001 uv run start-server`
-
-### Can't access server from network
-- Ensure `DROIDVM_HOST=0.0.0.0` in `.env`
-- Check firewall settings on Termux
-- Verify network connectivity
-
-### Tailscale status shows nothing
-- Ensure Tailscale is installed and running on the device
-- Check Tailscale status: `tailscale status`
-- Authenticate if needed: `tailscale up`
-
-### CLI commands not found
-**Always use `uv run` prefix on Termux:**
-```bash
-# Correct
-uv run droidvm-tools status
-
-# Alternative: use the wrapper script
-./droidvm-tools status
-```
-
-### Permission denied errors (Termux-specific)
-Some system metrics may show "Permission denied" or "N/A" on Android/Termux due to restricted `/proc` access. This is normal and the app handles these gracefully:
-- CPU frequency might not be available
-- Some system stats may be limited
-- Battery info works via Android-specific APIs
-- Most features still work fine!
-
-**Note**: The app is designed to gracefully handle Termux permission restrictions.
+Python 3.12 · FastAPI · Uvicorn · Pydantic · psutil · Typer · Rich · httpx · uv · pytest · Termux + Termux:API · Tailscale · Cloudflare Tunnel · tmux
 
 ## License
 
-MIT
-
-## Contributing
-
-Contributions welcome! Please feel free to submit a Pull Request.
+[MIT](LICENSE)

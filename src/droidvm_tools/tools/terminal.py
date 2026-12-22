@@ -1,5 +1,6 @@
 """Terminal command execution utilities."""
 
+import shlex
 import subprocess
 import time
 from typing import Dict, Any
@@ -47,6 +48,11 @@ BLOCKED_PATTERNS = [
     "chown",
 ]
 
+# Shell metacharacters that could chain, substitute or redirect commands.
+# Commands run without a shell, so these are rejected outright rather than
+# silently passed through as literal arguments.
+SHELL_METACHARACTERS = (";", "&", "|", "`", "$(", ">", "<", "\n", "\r")
+
 # Maximum output lines to prevent huge responses
 MAX_OUTPUT_LINES = 1000
 
@@ -64,8 +70,33 @@ def execute_termux_command(command: str, timeout: int = 30) -> Dict[str, Any]:
     # Validate timeout
     timeout = min(timeout, 60)
 
-    # Parse command to get the base command
-    cmd_parts = command.strip().split()
+    if not command.strip():
+        return {
+            "output": ["Error: Empty command"],
+            "exit_code": 1,
+            "error": "Empty command",
+        }
+
+    # Reject shell chaining/substitution/redirection before anything else:
+    # a whitelisted first word must not be able to smuggle in a second command.
+    for meta in SHELL_METACHARACTERS:
+        if meta in command:
+            shown = meta.encode("unicode_escape").decode()
+            return {
+                "output": [f"Shell operator '{shown}' is not allowed."],
+                "exit_code": 1,
+                "error": f"Shell operator not allowed: {shown}",
+            }
+
+    try:
+        cmd_parts = shlex.split(command)
+    except ValueError as e:
+        return {
+            "output": [f"Could not parse command: {e}"],
+            "exit_code": 1,
+            "error": f"Parse error: {e}",
+        }
+
     if not cmd_parts:
         return {
             "output": ["Error: Empty command"],
@@ -83,13 +114,15 @@ def execute_termux_command(command: str, timeout: int = 30) -> Dict[str, Any]:
             "error": f"Command not whitelisted: {base_cmd}",
         }
 
-    # Check for blocked patterns
-    for pattern in BLOCKED_PATTERNS:
-        if pattern in command.lower():
+    # Check for blocked commands as whole tokens (substring matching used to
+    # reject harmless input such as "ls results" because it contains "su").
+    for token in cmd_parts:
+        name = token.rsplit("/", 1)[-1].lower()
+        if name in BLOCKED_PATTERNS:
             return {
-                "output": [f"Command contains blocked pattern: {pattern}"],
+                "output": [f"Command contains blocked pattern: {name}"],
                 "exit_code": 1,
-                "error": f"Blocked pattern detected: {pattern}",
+                "error": f"Blocked pattern detected: {name}",
             }
 
     # Execute command
@@ -97,8 +130,8 @@ def execute_termux_command(command: str, timeout: int = 30) -> Dict[str, Any]:
 
     try:
         result = subprocess.run(
-            command,
-            shell=True,
+            cmd_parts,
+            shell=False,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -129,6 +162,12 @@ def execute_termux_command(command: str, timeout: int = 30) -> Dict[str, Any]:
             "execution_time_ms": execution_time,
         }
 
+    except FileNotFoundError:
+        return {
+            "output": [f"Command not found on this system: {base_cmd}"],
+            "exit_code": 127,
+            "error": f"Command not found: {base_cmd}",
+        }
     except subprocess.TimeoutExpired:
         return {
             "output": [f"Command timed out after {timeout} seconds"],
