@@ -2,14 +2,14 @@
 
 **Turn a drawer-dead Android phone into a 24/7 home server you can monitor, script and drive from anywhere — over a clean REST API and a gorgeous CLI.**
 
-DroidVM Tools runs inside [Termux](https://termux.dev) on a retired Android 14 phone (a vivo V2158 in my case) and exposes the whole machine — CPU, memory, disk, battery, Wi-Fi, Tailscale, tmux sessions, processes — as a FastAPI service with live OpenAPI docs, plus a Rich-powered terminal UI. Put it behind Tailscale or a Cloudflare Tunnel and your phone becomes a pocket-sized cloud box with a public status page and a sandboxed remote terminal.
+DroidVM Tools runs inside [Termux](https://termux.dev) on a retired Android 14 phone (a vivo V2158 in my case) and exposes the whole machine — CPU, memory, disk, battery, Wi-Fi, Tailscale, tmux sessions, processes — as a FastAPI service with live OpenAPI docs, plus a Rich-powered terminal UI. Put it behind Tailscale or a Cloudflare Tunnel and your phone becomes a pocket-sized cloud box with a public status page and a token-protected remote terminal.
 
 ## Why it's cool
 
 - **Zero-cost hardware.** The phone you stopped using is an ARM server with a built-in UPS (its battery), Wi-Fi and a 4G failover. This makes it useful.
 - **One API for the whole device.** `GET /status` returns system, CPU, memory, battery, network, Wi-Fi, device model and tmux sessions in a single JSON blob — perfect for dashboards and portfolio widgets.
 - **Android-native signals.** Battery health, Wi-Fi SSID/RSSI and device model come straight from Termux:API, not just generic `psutil`.
-- **A remote terminal that is safe to expose.** `POST /terminal` runs real commands in `termux` mode against a strict allow-list — no shell, no chaining, no substitution — or serves a canned, playful `typescript` mode for public portfolio demos.
+- **A remote terminal with a lock on it.** `POST /terminal` runs real commands in `termux` mode behind a bearer token and a strict allow-list — no shell, no chaining, no substitution — or serves a canned, playful `typescript` mode for public portfolio demos.
 - **Graceful on locked-down Android.** Restricted `/proc` reads degrade to `N/A` instead of crashing.
 
 ## How it works
@@ -56,6 +56,7 @@ Copy `.env.example` to `.env`:
 | `DROIDVM_HOST` | `0.0.0.0` | Bind address (`127.0.0.1` for local only) |
 | `DROIDVM_PORT` | `8000` | Port |
 | `DROIDVM_RELOAD` | `false` | Auto-reload for development |
+| `DROIDVM_API_TOKEN` | _(empty)_ | Bearer token for `termux` mode; empty keeps it disabled |
 
 ## API
 
@@ -68,7 +69,7 @@ Copy `.env.example` to `.env`:
 | `GET /device/info` | Android model, manufacturer, Android version (Termux:API) |
 | `POST /terminal` | `{"command": "uptime", "mode": "termux" \| "typescript"}` |
 
-`termux` mode only runs allow-listed binaries (`ls`, `uptime`, `df`, `ps`, `tmux`, `cat`, `ping`, `curl`, …), executes them without a shell, and rejects `;`, `&`, `|`, `$(`, backticks, redirects and newlines. Even so, only expose it behind Tailscale or an authenticated tunnel.
+`termux` mode needs an `Authorization: Bearer <DROIDVM_API_TOKEN>` header (401 without it, 503 if the server has no token). It only runs allow-listed binaries (`ls`, `uptime`, `df`, `ps`, `tmux`, `cat`, `ping`, `curl`, …), executes them without a shell, and rejects `;`, `&`, `|`, `$(`, backticks, redirects and newlines. Anyone holding the token can read and write files (`cat`, `curl -o`), so treat it like an SSH key. The other endpoints are read-only and have no login.
 
 ## CLI
 

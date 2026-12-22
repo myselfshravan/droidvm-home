@@ -1,10 +1,11 @@
 """FastAPI server for DroidVM management and monitoring."""
 
 import os
+import secrets
 from datetime import datetime
 from typing import Dict, Any, Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -37,6 +38,33 @@ class TerminalRequest(BaseModel):
     command: str
     mode: str = "typescript"  # Default to typescript mode
     timeout: Optional[int] = 30  # Only used in termux mode
+
+
+def check_terminal_auth(authorization: Optional[str]) -> Optional[JSONResponse]:
+    """Gate real command execution behind DROIDVM_API_TOKEN.
+
+    Returns an error response, or None if the caller may proceed. Fails closed:
+    with no token configured, termux mode is off.
+    """
+    token = os.getenv("DROIDVM_API_TOKEN", "").strip()
+    if not token:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "success": False,
+                "error": "termux mode is disabled: set DROIDVM_API_TOKEN on the server.",
+            },
+        )
+    scheme, _, supplied = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not secrets.compare_digest(
+        supplied.strip().encode(), token.encode()
+    ):
+        return JSONResponse(
+            status_code=401,
+            headers={"WWW-Authenticate": "Bearer"},
+            content={"success": False, "error": "Missing or invalid bearer token."},
+        )
+    return None
 
 
 @app.get("/")
@@ -323,12 +351,15 @@ async def full_status() -> Dict[str, Any]:
 
 
 @app.post("/terminal")
-async def execute_terminal(request: TerminalRequest) -> Dict[str, Any]:
+async def execute_terminal(
+    request: TerminalRequest, authorization: Optional[str] = Header(None)
+) -> Dict[str, Any]:
     """Execute a terminal command in specified mode (termux or typescript).
 
     Modes:
     - typescript: Returns hardcoded responses (safe, for demo/portfolio)
-    - termux: Executes real shell commands (whitelisted, safe commands only)
+    - termux: Executes real allow-listed commands. Requires the header
+      "Authorization: Bearer <DROIDVM_API_TOKEN>".
 
     Example request:
     {
@@ -359,6 +390,11 @@ async def execute_terminal(request: TerminalRequest) -> Dict[str, Any]:
                     "error": f"Invalid mode: {request.mode}. Must be 'termux' or 'typescript'."
                 }
             )
+
+        if request.mode == "termux":
+            denied = check_terminal_auth(authorization)
+            if denied is not None:
+                return denied
 
         # Execute command
         result = terminal.execute_command(
